@@ -1,0 +1,13 @@
+table inet edge
+flush table inet edge
+table inet edge {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+        iifname "wan0" ip daddr 10.76.0.3 tcp dport { 80, 443 } accept
+    }
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+}

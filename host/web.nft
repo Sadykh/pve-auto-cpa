@@ -1,0 +1,8 @@
+table ip auto_web
+flush table ip auto_web
+table ip auto_web {
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        iifname "@@WAN_IF@@" ip daddr @@PUBLIC_IP@@ tcp dport { 80, 443 } counter dnat to 10.76.0.3
+    }
+}

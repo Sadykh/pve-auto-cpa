@@ -1,0 +1,14 @@
+{
+  "protocol": "vless",
+  "settings": {
+    "address": "192.0.2.10",
+    "port": 443,
+    "id": "12345678-1234-4abc-8def-0123456789ab",
+    "encryption": "none"
+  },
+  "streamSettings": {
+    "network": "raw",
+    "security": "tls",
+    "tlsSettings": { "serverName": "proxy.example.com" }
+  }
+}

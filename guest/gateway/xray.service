@@ -1,0 +1,22 @@
+[Unit]
+Description=Xray desktop gateway
+Wants=network-online.target
+After=network-online.target nftables.service
+Requires=nftables.service
+StartLimitIntervalSec=0
+
+[Service]
+User=xray
+Group=xray
+ExecStart=/usr/local/bin/xray run -config /etc/xray/config.json
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

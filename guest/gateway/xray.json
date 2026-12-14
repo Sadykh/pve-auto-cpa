@@ -1,0 +1,27 @@
+{
+  "log": {"loglevel": "warning"},
+  "inbounds": [
+    {
+      "protocol": "tunnel", "tag": "lan-tcp", "listen": "10.77.0.1", "port": 12345,
+      "settings": {"allowedNetwork": "tcp", "followRedirect": true},
+      "streamSettings": {"sockopt": {"tproxy": "redirect"}}
+    },
+    {
+      "protocol": "tunnel", "tag": "lan-dns", "listen": "10.77.0.1", "port": 1053,
+      "settings": {"allowedNetwork": "tcp,udp", "rewriteAddress": "1.1.1.1", "rewritePort": 53}
+    }
+  ],
+  "outbounds": [
+    {
+      "protocol": "dns", "tag": "dns-out",
+      "settings": {"rules": [{"qType": 1, "action": "hijack"}, {"action": "return", "rCode": 0}]}
+    }
+  ],
+  "dns": {"tag": "doh", "queryStrategy": "UseIPv4", "servers": ["https://1.1.1.1/dns-query"]},
+  "routing": {
+    "rules": [
+      {"inboundTag": ["lan-dns"], "outboundTag": "dns-out"},
+      {"inboundTag": ["lan-tcp", "doh"], "outboundTag": "isp"}
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "protocol": "socks",
+  "settings": {
+    "address": "192.0.2.10",
+    "port": 1080,
+    "user": "REPLACE_USER",
+    "pass": "REPLACE_PASSWORD"
+  }
+}

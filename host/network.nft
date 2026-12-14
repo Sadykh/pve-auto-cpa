@@ -1,0 +1,23 @@
+table ip auto_uplink
+flush table ip auto_uplink
+table ip auto_uplink {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        iifname "@@UPLINK@@" oifname "@@WAN_IF@@" ip saddr { 10.76.0.2, 10.76.0.3 } masquerade
+    }
+    chain input {
+        type filter hook input priority filter; policy accept;
+        iifname { "@@LAN@@", "@@UPLINK@@" } drop
+    }
+    chain forward {
+        type filter hook forward priority filter; policy accept;
+        iifname "@@LAN@@" oifname "@@LAN@@" accept
+        iifname "@@LAN@@" drop
+        oifname "@@LAN@@" drop
+        iifname "@@UPLINK@@" oifname "@@WAN_IF@@" ip saddr { 10.76.0.2, 10.76.0.3 } accept
+        iifname "@@UPLINK@@" drop
+        oifname "@@UPLINK@@" ct state established,related accept
+        oifname "@@UPLINK@@" ip daddr 10.76.0.3 tcp dport { 80, 443 } ct status dnat accept
+        oifname "@@UPLINK@@" drop
+    }
+}

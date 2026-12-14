@@ -1,0 +1,8 @@
+{
+  "httpAddr": "10.77.0.10:18317",
+  "dataDir": "/var/lib/cpamp",
+  "cpaUpstreamUrl": "http://127.0.0.1:8317",
+  "managementKeyFile": "/etc/cpamp/management.key",
+  "adminKeyFile": "/etc/cpamp/admin.key",
+  "corsOrigins": ["https://@@PANEL_DOMAIN@@"]
+}

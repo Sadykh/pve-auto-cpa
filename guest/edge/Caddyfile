@@ -1,0 +1,35 @@
+{
+    servers {
+        protocols h1 h2
+    }
+}
+
+@@API_DOMAIN@@ {
+    @models {
+        method GET
+        path /v1/models
+    }
+    @messages {
+        method POST
+        path /v1/messages /v1/messages/count_tokens /v1/chat/completions /v1/responses
+    }
+    handle @models {
+        reverse_proxy 10.77.0.10:8317
+    }
+    handle @messages {
+        reverse_proxy 10.77.0.10:8317
+    }
+    handle {
+        respond 404
+    }
+}
+
+@@PANEL_DOMAIN@@ {
+    @admin remote_ip @@PANEL_ALLOW@@
+    handle @admin {
+        reverse_proxy 10.77.0.10:18317
+    }
+    handle {
+        respond 403
+    }
+}

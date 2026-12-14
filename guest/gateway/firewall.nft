@@ -1,0 +1,26 @@
+table ip gateway_nat
+flush table ip gateway_nat
+table ip gateway_nat {
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        iifname "lan0" ip saddr 10.77.0.10 udp dport 53 redirect to :1053
+        iifname "lan0" ip saddr 10.77.0.10 tcp dport 53 redirect to :1053
+        iifname "lan0" ip saddr 10.77.0.10 ip daddr != 10.77.0.0/24 meta l4proto tcp redirect to :12345
+    }
+}
+table inet gateway_filter
+flush table inet gateway_filter
+table inet gateway_filter {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+        iifname "wan0" ct state established,related accept
+        iifname "lan0" udp sport 68 udp dport 67 accept
+        iifname "lan0" ip saddr 10.77.0.10 tcp dport { 1053, 12345 } ct status dnat accept
+        iifname "lan0" ip saddr 10.77.0.10 udp dport 1053 ct status dnat accept
+        iifname "lan0" ip saddr 10.77.0.10 meta l4proto udp meta mark 77 accept
+    }
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+}

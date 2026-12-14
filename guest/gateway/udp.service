@@ -1,0 +1,15 @@
+[Unit]
+Description=Route Xray TPROXY packets to a local socket
+After=nftables.service
+Before=xray.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/ip route replace local default dev lo table 177
+ExecStart=/usr/sbin/ip rule add priority 177 fwmark 77 lookup 177
+ExecStop=/usr/sbin/ip rule del priority 177 fwmark 77 lookup 177
+ExecStop=/usr/sbin/ip route del local default dev lo table 177
+
+[Install]
+WantedBy=multi-user.target

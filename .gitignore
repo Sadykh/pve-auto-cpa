@@ -1,0 +1,14 @@
+config.env
+*.env.*
+!config.env.example
+outbound*.json
+*.local.json
+private/
+*.iso
+*.qcow2
+*.pem
+*.key
+*.bak
+*~
+__pycache__/
+.DS_Store

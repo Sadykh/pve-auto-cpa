@@ -1,0 +1,24 @@
+[Unit]
+Description=CPA Manager Plus
+Wants=cliproxyapi.service network-online.target
+After=cliproxyapi.service network-online.target ufw.service
+Requires=ufw.service
+StartLimitIntervalSec=0
+
+[Service]
+User=cpamp
+Group=cpamp
+WorkingDirectory=/var/lib/cpamp
+Environment=CPA_MANAGER_CONFIG=/etc/cpamp/config.json
+UMask=0077
+ExecStart=/usr/local/bin/cpa-manager-plus
+Restart=always
+RestartSec=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cpamp
+
+[Install]
+WantedBy=multi-user.target

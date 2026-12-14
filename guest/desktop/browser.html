@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<title>Проверка Ubuntu Desktop</title>
+<style>
+body{max-width:680px;margin:10vh auto;background:#14242d;color:#ebf3f4;font:18px/1.55 system-ui;padding:20px}
+h1{font-size:30px} output{display:block;padding:14px;border-bottom:1px solid #49616e;color:#aee8de}
+p{font-size:16px;color:#bdccd3}
+</style>
+<h1>Графика и связь</h1>
+<output id="gl"></output><output id="rtc">Проверка WebRTC…</output>
+<p>Тест WebGL создаёт контекст и читает пиксель. WebRTC передаёт сообщение между двумя локальными соединениями. Тест не обращается к внешним серверам, камере или микрофону. Для проверки сети нужен звонок в целевом приложении.</p>
+<script>
+const line = document.querySelector('#gl'), rtc = document.querySelector('#rtc');
+try {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('webgl2') || canvas.getContext('webgl');
+  if (!ctx) throw Error('нет контекста');
+  ctx.clearColor(0, 1, 0, 1);
+  ctx.clear(ctx.COLOR_BUFFER_BIT);
+  const pixel = new Uint8Array(4);
+  ctx.readPixels(0, 0, 1, 1, ctx.RGBA, ctx.UNSIGNED_BYTE, pixel);
+  if (pixel[1] !== 255) throw Error('ошибка чтения пикселя');
+  line.textContent = ctx.getParameter(ctx.VERSION) + ' · работает';
+} catch (err) { line.textContent = 'WebGL · ' + err.message; }
+async function test() {
+  const a = new RTCPeerConnection({iceServers:[]}), b = new RTCPeerConnection({iceServers:[]});
+  const done = msg => {rtc.textContent = msg; clearTimeout(timer); a.close(); b.close()};
+  const timer = setTimeout(() => done('WebRTC · тайм-аут локальной передачи'), 12000);
+  async function connect(sender, receiver, description) {
+    const gathered = new Promise(resolve => {
+      sender.onicecandidate = e => { if (!e.candidate) resolve() };
+    });
+    await sender.setLocalDescription(description);
+    await gathered;
+    await receiver.setRemoteDescription(sender.localDescription);
+  }
+  b.ondatachannel = e => {e.channel.onmessage = m => {if (m.data === 'ok') done('WebRTC · передача данных работает')}};
+  const channel = a.createDataChannel('check');
+  channel.onopen = () => channel.send('ok');
+  await connect(a, b, await a.createOffer());
+  await connect(b, a, await b.createAnswer());
+}
+test().catch(err => {rtc.textContent = 'WebRTC · ' + err.message});
+</script></html>

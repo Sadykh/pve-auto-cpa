@@ -1,0 +1,9 @@
+table ip gateway_udp
+flush table ip gateway_udp
+table ip gateway_udp {
+    chain prerouting {
+        type filter hook prerouting priority mangle; policy accept;
+        ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } return
+        iifname "lan0" ip saddr 10.77.0.10 udp dport != 53 tproxy to :12346 meta mark set 77 accept
+    }
+}

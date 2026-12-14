@@ -1,0 +1,14 @@
+[Unit]
+Description=Desktop automation IPv4 rules (%i)
+After=network-online.target nftables.service pve-firewall.service proxmox-firewall.service
+Wants=network-online.target
+Before=pve-guests.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/desktop-automation/%i.nft
+ExecReload=/usr/sbin/nft -f /etc/desktop-automation/%i.nft
+
+[Install]
+WantedBy=multi-user.target
