@@ -46,23 +46,35 @@ pvesm status
 qm list
 pct list
 apt-get update
-apt-get install -y python3 curl ca-certificates openssl nftables xorriso git tmux
+apt-get install -y python3 curl ca-certificates openssl nftables xorriso git tmux nano
 ```
 
-Скопируйте содержимое этого репозитория в `/root/automation` или клонируйте свой репозиторий туда. **Перед запуском от root проверьте исходники**. Дальнейшие команды выполняйте из этой папки.
+## 2. Клонировать репозиторий и заполнить настройки
 
-## 2. Заполнить два файла на сервере
+В **Shell узла Proxmox** от root клонируйте ветку `main` по HTTPS. SSH-ключ GitHub для этого не нужен. Если репозиторий уже есть в `/root/automation`, пропустите клонирование.
+
+```bash
+git clone --branch main https://github.com/Sadykh/pve-auto-cpa.git /root/automation
+```
+
+Проверьте исходники перед запуском от root. Для первой установки выберите профиль Xray. В примере указан VLESS. Для SOCKS5 замените `PROFILE=vless` на `PROFILE=socks`. Если рабочие файлы уже существуют, команды сохранят их содержимое.
 
 ```bash
 cd /root/automation
 umask 077
-install -m 600 config.env.example config.env
-install -m 600 examples/vless.json outbound.json
+PROFILE=vless
+test -e config.env || install -m 600 config.env.example config.env
+test -e outbound.json || install -m 600 "examples/$PROFILE.json" outbound.json
+```
+
+Заполните параметры сервера и реквизиты прокси в двух файлах. В nano сохраните каждый файл через **Ctrl+O**, **Enter** и выйдите через **Ctrl+X**.
+
+```bash
 nano config.env
 nano outbound.json
 ```
 
-Для SOCKS5 возьмите `examples/socks.json` вместо `examples/vless.json`. Команды `install` выше предназначены для первой настройки и перезапишут одноимённые файлы. Не добавляйте рабочие файлы, ключи, пароли, ISO или резервные копии в Git. Проверьте `git status --short --ignored` перед публикацией. Учитывайте, что .gitignore не удаляет уже отслеживаемые файлы из истории.
+Не добавляйте рабочие файлы, ключи, пароли, ISO или резервные копии в Git. Проверьте `git status --short --ignored` перед публикацией. Учитывайте, что .gitignore не удаляет уже отслеживаемые файлы из истории.
 
 ### config.env
 
@@ -93,17 +105,27 @@ nano outbound.json
 - Предпочтителен IPv4 точки подключения. Если указать домен, его первоначальное разрешение может использовать DNS Debian. Для работы нужны TCP 80 и 443, доступ к зеркалам Ubuntu, GitHub Releases, `api.ipify.org` и `1.1.1.1:443` через выбранный выход.
 - Используйте только доверенный профиль. Проверка структуры JSON и синтаксиса Xray не заменяет проверку источника и условий провайдера.
 
-## 3. Запустить
+## 3. Запустить установку
+
+После сохранения обоих файлов откройте сессию tmux в папке репозитория. Установка продолжится, если оборвётся соединение с сервером.
 
 ```bash
-cd /root/automation
-./deploy.sh plan
-./deploy.sh check
-tmux new -s desktop
-./deploy.sh deploy
+tmux new-session -s desktop -c /root/automation
 ```
 
-`plan` проверяет локальные файлы без изменения системы. `check` проверяет доступность команд и хранилищ, сеть и занятость ID на новом узле. Нужные значения в примерах специально недействительны. Если tmux уже запущен, после переподключения выполните `tmux attach -t desktop`.
+**Внутри tmux** выполните команду ниже. Сначала `plan` проверит настройки, затем `check` проверит команды, хранилища, сеть и занятость ID. Установка трёх ВМ начнётся только после успешного завершения обеих проверок.
+
+```bash
+./deploy.sh plan && ./deploy.sh check && ./deploy.sh deploy
+```
+
+После разрыва соединения снова откройте Shell узла и вернитесь к запущенной установке.
+
+```bash
+tmux attach-session -t desktop
+```
+
+### Ход установки
 
 1. На узле проверяются контрольные суммы готового Debian 13 Generic и Ubuntu Desktop 24.04.5.1 amd64. Для Ubuntu создаётся загрузочная копия ISO с параметром `autoinstall`. Каждая ВМ получает отдельный NoCloud CD с меткой `cidata`.
 2. Запускается Debian с Xray. Скрипт отправляет выход через стандартный ввод QEMU Guest Agent, устанавливает DHCP и фильтрацию, проверяет DNS через прокси. Реквизиты выхода не кладутся в ISO.
