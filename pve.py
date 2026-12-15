@@ -15,7 +15,7 @@ import time
 import uuid
 
 import images
-from settings import (ROOT, GUEST, MAC, ROLES, literal_env, private_file, render,
+from settings import (ROOT, GUEST, MAC, ROLES, WEBGL_KEYS, literal_env, private_file, render,
                       validate, outbound, require, seed, xray)
 
 STATE = Path("/var/lib/desktop-automation")
@@ -25,7 +25,7 @@ UNIT = Path("/etc/systemd/system/desktop-auto@.service")
 SYSCTL = Path("/etc/sysctl.d/90-desktop-automation.conf")
 # Only fixed topology belongs in state.json. Never persist the installation password.
 NON_TOPOLOGY = {"WEBRTC_UDP", "PANEL_ALLOW", "EXPECTED_EXIT_IP", "API_DOMAIN", "PANEL_DOMAIN",
-                "DESKTOP_PASSWORD", "DESKTOP_CLIPBOARD"}
+                "DESKTOP_PASSWORD", "DESKTOP_CLIPBOARD", *WEBGL_KEYS}
 
 
 def run(*args, data=None, timeout=300):
@@ -294,6 +294,23 @@ fi
         else:
             print("Буфер noVNC отключён.")
 
+    def webgl(self, *, initial=False):
+        desktop = GUEST / "desktop"
+        user = self.c["DESKTOP_USER"]
+        as_user = ("runuser", "-u", user, "--")
+        values = [self.c[key] for key in WEBGL_KEYS]
+        # Send literal arguments, never insert browser settings into a shell script.
+        if any(values) or not initial:
+            print(self.guest("desktop", *as_user, "python3", "-I", "-", json.dumps(values),
+                             data=(desktop / "webgl.py").read_bytes()))
+        # Keep the local check accessible to the confined Firefox snap on upgrades too.
+        self.guest("desktop", *as_user, "/bin/sh", "-ec", """
+page=$(mktemp "$HOME/.desktop-test.XXXXXX")
+trap 'rm -f "$page"' EXIT
+cat > "$page"
+mv -fT "$page" "$HOME/desktop-test.html"
+""", data=(desktop / "browser.html").read_bytes())
+
     def guest(self, role, *cmd, data=None, timeout=60):
         args = ["qm", "guest", "exec", self.vmid(role), "--timeout", str(timeout)]
         if data is not None:
@@ -351,6 +368,8 @@ bash "$1" </dev/null
                 print(self.script(role, "netcheck.sh"))
             print(f"VM {vmid}. Установка служб", flush=True)
             self.script(role, "setup.sh")
+            if desktop:
+                self.webgl(initial=True)
             run("qm", "set", vmid, "--onboot", "1")
             if desktop:
                 self.iso(self.name(role))[1].unlink(missing_ok=True)
@@ -434,6 +453,9 @@ def operations(d, action, out):
         d.change_password()
     elif action == "clipboard":
         d.clipboard()
+    elif action == "webgl":
+        d.active_desktop()
+        d.webgl()
     elif action == "status":
         for role in ROLES:
             stage = d.s["stages"].get(role)
@@ -491,7 +513,7 @@ def main():
     parser = argparse.ArgumentParser(prog="./deploy.sh", description="Proxmox Desktop automation")
     parser.add_argument("action", nargs="?", default="deploy",
                         choices=["plan", "check", "deploy", "status", "proxy", "rollback",
-                                 "routes", "verify", "isolation", "password", "clipboard"])
+                                 "routes", "verify", "isolation", "password", "clipboard", "webgl"])
     action = parser.parse_args().action
     try:
         c = validate(literal_env(private_file(ROOT / "config.env")))
@@ -504,7 +526,7 @@ def main():
             if action == "plan":
                 return
         require(os.geteuid() == 0, "Запускайте на Proxmox от root")
-        if action not in ("password", "clipboard"):
+        if action not in ("password", "clipboard", "webgl"):
             preflight(c)
         if action == "check" and not (STATE / "state.json").exists():
             new_check(c)

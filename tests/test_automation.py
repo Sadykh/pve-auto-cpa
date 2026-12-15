@@ -1,9 +1,12 @@
 import contextlib
+import fcntl
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -31,6 +34,7 @@ class ConfigTests(unittest.TestCase):
     def test_desktop_options_and_legacy_config(self):
         c = example()
         del c["DESKTOP_PASSWORD"], c["DESKTOP_CLIPBOARD"]
+        del c["FIREFOX_WEBGL_VENDOR"], c["FIREFOX_WEBGL_RENDERER"]
         self.assertEqual(validate(c), example())
         value = "test passphrase #$=! with spaces"
         c.update(literal_env("DESKTOP_PASSWORD=" + value))
@@ -39,6 +43,18 @@ class ConfigTests(unittest.TestCase):
                          ("DESKTOP_PASSWORD", "a\0b"), ("DESKTOP_PASSWORD", "x" * 257)]:
             with self.subTest(key=key), self.assertRaises(ValueError):
                 validate({**c, key: val})
+
+    def test_webgl_config(self):
+        c = example()
+        renderer = "Mesa Intel(R) UHD Graphics 630 (CFL GT2)"
+        c.update(literal_env("FIREFOX_WEBGL_VENDOR=Intel\nFIREFOX_WEBGL_RENDERER=" + renderer))
+        self.assertEqual(validate(c)["FIREFOX_WEBGL_RENDERER"], renderer)
+        for key in ("FIREFOX_WEBGL_VENDOR", "FIREFOX_WEBGL_RENDERER"):
+            for value in ("", " padded", "tab\t", "a\0b", "x" * 257):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "WEBGL"):
+                    validate({**c, key: value})
+        with self.assertRaises(ValueError):
+            literal_env("LOCALE=en US")
 
     def test_invalid_input(self):
         c = example()
@@ -216,11 +232,36 @@ class DesktopTests(unittest.TestCase):
         with patch("pve.sys.stdin.isatty", return_value=True), \
                 patch("pve.subprocess.run") as cmd, patch.object(self.d, "owned") as owned, \
                 patch.object(self.d, "running", return_value=False):
-            for action in ("password", "clipboard"):
+            for action in ("password", "clipboard", "webgl"):
                 with self.assertRaisesRegex(ValueError, "Запустите Ubuntu"):
                     pve.operations(self.d, action, None)
                 owned.assert_called_with("desktop")
             cmd.assert_not_called()
+
+    def test_webgl_new_and_existing_vm(self):
+        c = dict(self.c, FIREFOX_WEBGL_VENDOR="Intel", FIREFOX_WEBGL_RENDERER="Mesa Intel(R) UHD 630")
+        d = pve.Deployment(c, "webgl")
+        self.assertNotIn("WEBGL", d.file.read_text())
+        with patch.object(d, "guest") as guest, patch.object(d, "active_desktop") as check:
+            pve.operations(d, "webgl", None)
+            check.assert_called_once_with()
+            apply, page = guest.call_args_list
+            self.assertEqual(apply.args[:-1], ("desktop", "runuser", "-u", "tester", "--",
+                                               "python3", "-I", "-"))
+            self.assertEqual(json.loads(apply.args[-1]), ["Intel", c["FIREFOX_WEBGL_RENDERER"]])
+            self.assertEqual(apply.kwargs["data"], (ROOT / "guest/desktop/webgl.py").read_bytes())
+            self.assertEqual(page.args[:5], ("desktop", "runuser", "-u", "tester", "--"))
+            self.assertIn("$HOME/desktop-test.html", page.args[-1])
+            self.assertIn(b"UNMASKED_RENDERER_WEBGL", page.kwargs["data"])
+            guest.reset_mock()
+            d.webgl(initial=True)
+            self.assertEqual(guest.call_args_list, [apply, page])
+            guest.reset_mock()
+            d.c.update(FIREFOX_WEBGL_VENDOR="", FIREFOX_WEBGL_RENDERER="")
+            d.webgl(initial=True)
+            self.assertEqual(guest.call_args_list, [page])
+            d.webgl()
+            self.assertEqual(json.loads(guest.call_args_list[-2].args[-1]), ["", ""])
 
     def test_clipboard_preserves_display_and_pending_config(self):
         with patch.object(self.d, "active_desktop", return_value="vga: std,memory=64"), \
@@ -238,6 +279,80 @@ class DesktopTests(unittest.TestCase):
             self.d.clipboard()
             guest.assert_not_called()
             cmd.assert_called_with("qm", "set", "321", "--vga", "std,memory=64")
+
+
+class FirefoxTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.root = self.home / "snap/firefox/common/.mozilla/firefox"
+
+    def apply(self, vendor="", renderer="", check=True):
+        return subprocess.run([sys.executable, "-I", "-", json.dumps([vendor, renderer])],
+                              input=(ROOT / "guest/desktop/webgl.py").read_bytes(),
+                              env=dict(os.environ, HOME=str(self.home)), capture_output=True, check=check)
+
+    def test_first_run_and_reset(self):
+        self.apply()
+        self.assertFalse(self.root.exists())
+        renderer = 'Mesa Test "GPU", (A) \\ $HOME'
+        self.apply("Test vendor", renderer)
+        prefs, = self.root.glob("*/prefs.js")
+        self.assertEqual(prefs.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.root / "profiles.ini").stat().st_mode & 0o777, 0o600)
+        index = (self.root / "profiles.ini").read_text()
+        self.assertIn("Path=" + prefs.parent.name, index)
+        original = prefs.read_bytes()
+        self.assertIn(json.dumps(renderer), original.decode())
+        self.apply("Test vendor", renderer)
+        self.assertEqual(prefs.read_bytes(), original)
+        self.apply("Intel", "UHD")
+        self.assertNotIn(b"Test", prefs.read_bytes())
+        self.assertEqual(prefs.read_bytes().count(b"user_pref("), 2)
+        self.apply()
+        self.assertEqual(prefs.read_bytes(), b"")
+        self.assertEqual((self.root / "profiles.ini").read_text(), index)
+
+    def test_existing_profile_and_busy_firefox(self):
+        profile = self.root / "main.default"
+        profile.mkdir(parents=True)
+        other = self.root / "old.default"
+        other.mkdir()
+        index = ("[Profile0]\nIsRelative=1\nPath=old.default\n\n"
+                 "[Profile1]\nIsRelative=1\nPath=main.default\nDefault=1\n")
+        (self.root / "profiles.ini").write_text(index)
+        prefs = profile / "prefs.js"
+        original = b'// Firefox\r\nuser_pref("some.key", 42);\r\n'
+        prefs.write_bytes(original)
+        with (profile / ".parentlock").open("a") as lock:
+            fcntl.lockf(lock, fcntl.LOCK_EX)
+            result = self.apply("Intel", "UHD", check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("закройте Firefox", result.stderr.decode())
+            self.assertEqual(prefs.read_bytes(), original)
+        self.apply("Intel", "UHD")
+        self.assertIn(b'"Intel"', prefs.read_bytes())
+        self.apply()
+        self.assertEqual(prefs.read_bytes(), original)
+        self.assertFalse((other / "prefs.js").exists())
+        self.assertEqual((self.root / "profiles.ini").read_text(), index)
+        (profile / "user.js").write_text('user_pref( "webgl.override-unmasked-vendor", "custom");')
+        result = self.apply("Intel", "UHD", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"user.js", result.stderr)
+        self.assertEqual(prefs.read_bytes(), original)
+
+    def test_ambiguous_default_and_external_profile(self):
+        self.root.mkdir(parents=True)
+        for index in ("[Profile0]\nIsRelative=1\nPath=..\n",
+                      "[Profile0]\nIsRelative=1\nPath=a\n[Profile1]\nIsRelative=1\nPath=b\n"):
+            with self.subTest(index=index):
+                (self.root / "profiles.ini").write_text(index)
+                result = self.apply("Intel", "UHD", check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"about:profiles", result.stderr)
+                self.assertEqual(list(self.home.rglob("prefs.js")), [])
 
 
 class DeploymentTests(unittest.TestCase):
@@ -283,9 +398,10 @@ class DeploymentTests(unittest.TestCase):
                 return ""
 
             cmd.side_effect = run
-            c = example()
+            c = dict(example(), FIREFOX_WEBGL_VENDOR="Intel", FIREFOX_WEBGL_RENDERER="UHD 630")
             for _ in range(2):
                 pve.Deployment(c, "deploy").deploy(profile("socks"))
+            self.assertEqual(sum(json.dumps(["Intel", "UHD 630"]) in a for a in calls), 1)
             self.assertEqual([a[2] for a in calls if a[:2] == ("qm", "create")], ["100","101","102"])
             self.assertNotIn("net1:", cfgs["101"])
             self.assertNotIn(c["UPLINK"], cfgs["101"])

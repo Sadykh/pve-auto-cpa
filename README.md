@@ -93,6 +93,7 @@ nano outbound.json
 | `DESKTOP_USER` | Пользователь Ubuntu с sudo, по умолчанию deskadmin |
 | `DESKTOP_PASSWORD` | Начальный пароль Ubuntu. Пустое значение запускает генерацию случайного пароля. Действует только при создании ВМ |
 | `DESKTOP_CLIPBOARD` | `true` включает буфер noVNC и устанавливает spice-vdagent, `false` оставляет его выключенным. Для существующей ВМ примените `./deploy.sh clipboard` |
+| `FIREFOX_WEBGL_VENDOR`, `FIREFOX_WEBGL_RENDERER` | Необязательные строки производителя и модели для WebGL в Firefox Snap. Заполните обе или оставьте обе пустыми. [Настройка и сброс](#firefox-webgl) |
 | `TIMEZONE` | Часовой пояс IANA, например Europe/Moscow или Europe/Berlin |
 | `LOCALE`, `KEYBOARD` | Например `ru_RU.UTF-8` и `us,ru` или `en_US.UTF-8` и `us`. Для пароля первая раскладка us. Нужны поддерживаемые Ubuntu локаль, раскладки и языковой пакет |
 | `WEBRTC_UDP` | `off` или `vless`. После установки применяется командой proxy |
@@ -254,6 +255,7 @@ chmod 600 outbound.json
 | `./deploy.sh status` | Стадии установки и состояние ВМ |
 | `./deploy.sh password` | Интерактивно меняет пароль пользователя Ubuntu через QEMU Guest Agent |
 | `./deploy.sh clipboard` | Применяет DESKTOP_CLIPBOARD к установленной Ubuntu без автоматического выключения ВМ |
+| `./deploy.sh webgl` | Применяет или сбрасывает две настройки WebGL в профиле Firefox Snap и обновляет `~/desktop-test.html`. Сначала закройте Firefox |
 | `./deploy.sh routes` | Применяет API_DOMAIN, PANEL_DOMAIN и PANEL_ALLOW. При смене домена панели обновляет CORS в CPAMP |
 | `./deploy.sh proxy` | Заменяет выход, включая переход SOCKS5 ↔ VLESS и смену WEBRTC_UDP |
 | `./deploy.sh rollback` | Возвращает предыдущий профиль на шлюзе |
@@ -264,9 +266,50 @@ chmod 600 outbound.json
 
 ## 6. WebGL и WebRTC
 
-В Ubuntu откройте в Firefox файл **desktop-test.html** из домашней папки. Страница проверяет создание контекста WebGL, чтение пикселя и локальный обмен сообщениями WebRTC без внешних серверов. Проверка графики в терминале рабочего стола — `glxinfo -B`. В Firefox откройте `about:support` и найдите раздел графики.
+В Ubuntu откройте в Firefox файл **desktop-test.html** из домашней папки. Страница показывает доступные сайту строки производителя и модели, проверяет создание контекста WebGL, чтение пикселя и локальный обмен сообщениями WebRTC без внешних серверов.
 
-- Со стандартным виртуальным дисплеем ожидается программная отрисовка [Mesa llvmpipe](https://docs.mesa3d.org/drivers/llvmpipe.html). GPU passthrough не настраивается. Браузер может отключить WebGL для конкретного драйвера. Реальное ускорение и производительность зависят от оборудования.
+<a id="firefox-webgl"></a>
+
+### Настроить WebGL в Firefox
+
+По умолчанию подмена выключена. Для новой Ubuntu заполните оба поля в `config.env` до первого `./deploy.sh deploy`. В примере используется Intel UHD Graphics 630.
+
+```dotenv
+FIREFOX_WEBGL_VENDOR=Intel
+FIREFOX_WEBGL_RENDERER=Mesa Intel(R) UHD Graphics 630 (CFL GT2)
+```
+
+Значения могут содержать пробелы внутри строки. Лимит каждого значения — 256 байт в UTF-8. Используйте такой формат только в `config.env`. Не выполняйте файл через `source`.
+
+**Для уже установленной Ubuntu** оставьте ВМ включённой и полностью закройте Firefox. В Shell узла Proxmox обновите репозиторий и откройте файл настроек.
+
+```bash
+cd /root/automation
+git pull --ff-only origin main
+nano config.env
+```
+
+Добавьте строки из примера или измените существующие. Сохраните файл и примените изменения на узле Proxmox.
+
+```bash
+./deploy.sh webgl
+```
+
+Повторять `deploy` и перезагружать ВМ не нужно. Команда использует QEMU Guest Agent и обновляет `~/desktop-test.html`. Она меняет только `webgl.override-unmasked-vendor` и `webgl.override-unmasked-renderer` в `prefs.js` профиля по умолчанию у `DESKTOP_USER`. До первого запуска Firefox Snap скрипт создаст профиль. Если профилей несколько, проверьте выбор в `about:profiles`. Если эти же параметры заданы в `user.js`, сначала устраните конфликт.
+
+**Проверка.** Снова запустите Firefox и откройте `~/desktop-test.html`. [Firefox может обобщить название](https://github.com/mozilla-firefox/firefox/blob/main/dom/canvas/SanitizeRenderer.cpp). Для примера выше возможен результат `Intel(R) HD Graphics 400, or similar`. Защита от цифрового отпечатка может ограничить информацию о видеокарте. Фактический драйвер смотрите в терминале Ubuntu через `glxinfo -B`, сведения Firefox — в `about:support`.
+
+**Сброс.** Оставьте в `config.env` обе строки без значений, закройте Firefox и повторите `./deploy.sh webgl`. Это сбросит оба параметра, включая значения, которые вы раньше вводили в `about:config`.
+
+```dotenv
+FIREFOX_WEBGL_VENDOR=
+FIREFOX_WEBGL_RENDERER=
+```
+
+Со стандартным виртуальным дисплеем ожидается программная отрисовка [Mesa llvmpipe](https://docs.mesa3d.org/drivers/llvmpipe.html). Настройка меняет только строки WebGL. Она не добавляет аппаратного ускорения, не меняет возможности драйвера и не гарантирует, что сайт не распознает программную отрисовку. Браузер может отключить WebGL для конкретного драйвера.
+
+### WebRTC
+
 - По умолчанию наружу через Xray идут TCP и DNS. Для [WebRTC](https://developer.mozilla.org/en-US/docs/Web/API/WebRTC_API/Protocols) могут работать приложения с TURN через TCP/TLS. Успех локального теста не гарантирует звонок.
 - При `WEBRTC_UDP=vless` и активном VLESS дополнительно включается [TPROXY](https://docs.kernel.org/networking/tproxy.html) для публичного IPv4 UDP через Xray. Это затрагивает и другие приложения, включая QUIC. Нужна поддержка UDP на удалённой стороне. При переходе на SOCKS5 или off UDP-вход Xray убирается. Правила TPROXY остаются для отката и без сокета Xray не дают выхода. Прямой транзит через Debian остаётся запрещённым.
 - Для проверки реальной связи используйте целевое приложение и `about:webrtc`. Видеокамера, микрофон и звук с Mac через noVNC автоматически не передаются. Проверяйте отдельно устройства в гостевой ОС.

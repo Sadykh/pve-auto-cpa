@@ -9,9 +9,6 @@ apt-get -o Acquire::Retries=3 install -y "language-pack-gnome-${lang%%_*}"
 locale-gen "$lang"
 update-locale LANG="$lang"
 systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
-# A regular file in the user's home works in the confined Firefox snap.
-desk_user=@@DESKTOP_USER@@
-runuser -u "$desk_user" -- tee "/home/$desk_user/desktop-test.html" <browser.html >/dev/null
 
 ufw default deny incoming
 ufw default allow outgoing

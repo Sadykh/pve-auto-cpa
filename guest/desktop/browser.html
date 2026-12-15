@@ -3,11 +3,12 @@
 <title>Проверка Ubuntu Desktop</title>
 <style>
 body{max-width:680px;margin:10vh auto;background:#14242d;color:#ebf3f4;font:18px/1.55 system-ui;padding:20px}
-h1{font-size:30px} output{display:block;padding:14px;border-bottom:1px solid #49616e;color:#aee8de}
+h1{font-size:30px} output:not([hidden]){display:block;padding:14px;border-bottom:1px solid #49616e;color:#aee8de;overflow-wrap:anywhere}
 p{font-size:16px;color:#bdccd3}
 </style>
 <h1>Графика и связь</h1>
-<output id="gl"></output><output id="rtc">Проверка WebRTC…</output>
+<output id="gl"></output><output id="gpu" hidden></output>
+<output id="rtc">Проверка WebRTC…</output>
 <p>Тест WebGL создаёт контекст и читает пиксель. WebRTC передаёт сообщение между двумя локальными соединениями. Тест не обращается к внешним серверам, камере или микрофону. Для проверки сети нужен звонок в целевом приложении.</p>
 <script>
 const line = document.querySelector('#gl'), rtc = document.querySelector('#rtc');
@@ -21,6 +22,13 @@ try {
   ctx.readPixels(0, 0, 1, 1, ctx.RGBA, ctx.UNSIGNED_BYTE, pixel);
   if (pixel[1] !== 255) throw Error('ошибка чтения пикселя');
   line.textContent = ctx.getParameter(ctx.VERSION) + ' · работает';
+  const info = ctx.getExtension('WEBGL_debug_renderer_info');
+  const vendor = ctx.getParameter(info ? info.UNMASKED_VENDOR_WEBGL : ctx.VENDOR);
+  const renderer = ctx.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : ctx.RENDERER);
+  const gpu = document.querySelector('#gpu');
+  gpu.hidden = false;
+  gpu.textContent = 'WebGL · ' + vendor + ' · ' + renderer +
+    (info ? '' : ' (детальная информация недоступна)');
 } catch (err) { line.textContent = 'WebGL · ' + err.message; }
 async function test() {
   const a = new RTCPeerConnection({iceServers:[]}), b = new RTCPeerConnection({iceServers:[]});

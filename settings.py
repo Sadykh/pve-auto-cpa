@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 ROOT = Path(__file__).resolve().parent
 GUEST = ROOT / "guest"
 ROLES = ("gateway", "desktop", "edge")
+WEBGL_KEYS = ("FIREFOX_WEBGL_VENDOR", "FIREFOX_WEBGL_RENDERER")
 MAC = {"gateway": ("02:76:00:00:00:02", "02:77:00:00:00:01"),
        "edge": ("02:76:00:00:00:03", "02:77:00:00:00:02"),
        "desktop": ("02:77:00:00:01:01",)}
@@ -27,7 +28,7 @@ def literal_env(data):
             continue
         key, eq, value = line.partition("=")
         require(eq and re.fullmatch("[A-Z_]+", key) and key not in result
-                and (key == "DESKTOP_PASSWORD" or not re.search(r"\s", value)),
+                and (key == "DESKTOP_PASSWORD" or key in WEBGL_KEYS or not re.search(r"\s", value)),
                 f"Ошибка в config.env, строка {n}")
         result[key] = value
     return result
@@ -40,8 +41,8 @@ def public(ip):
 
 def validate(c):
     required = literal_env((ROOT / "config.env.example").read_text())
-    # Older deployments have neither field in config.env or state.json.
-    c = {"DESKTOP_PASSWORD": "", "DESKTOP_CLIPBOARD": "true", **c}
+    # Optional desktop settings may be absent from older config.env files.
+    c = {"DESKTOP_PASSWORD": "", "DESKTOP_CLIPBOARD": "true", **dict.fromkeys(WEBGL_KEYS, ""), **c}
     require(c.keys() == required.keys(), "Проверьте поля config.env: " +
             ", ".join(sorted(set(required) ^ set(c))))
     for key in ["PUBLIC_IP", "DNS", "EXPECTED_EXIT_IP"]:
@@ -70,11 +71,13 @@ def validate(c):
                 f"Проверьте {key}")
     require(re.fullmatch("[a-z][a-z0-9_-]{0,30}", c["DESKTOP_USER"])
             and c["DESKTOP_USER"] not in ("root", "cpamp", "proxyworker"), "Проверьте DESKTOP_USER")
-    password = c["DESKTOP_PASSWORD"]
-    require(not password or (password.isprintable() and password == password.strip()
-                             and len(password.encode()) <= 256),
-            "DESKTOP_PASSWORD должен занимать до 256 байт без управляющих символов и пробелов по краям")
     require(c["DESKTOP_CLIPBOARD"] in ("true", "false"), "DESKTOP_CLIPBOARD=true или false")
+    require(bool(c["FIREFOX_WEBGL_VENDOR"]) == bool(c["FIREFOX_WEBGL_RENDERER"]),
+            "Заполните FIREFOX_WEBGL_VENDOR и FIREFOX_WEBGL_RENDERER вместе или очистите оба")
+    for key in ("DESKTOP_PASSWORD", *WEBGL_KEYS):
+        value = c[key]
+        require(not value or (value.isprintable() and value == value.strip() and len(value.encode()) <= 256),
+                f"{key} должен занимать до 256 байт без управляющих символов и пробелов по краям")
     require(re.fullmatch(r"[a-z]{2}_[A-Z]{2}\.UTF-8", c["LOCALE"]), "Проверьте LOCALE")
     require(re.fullmatch(r"us(?:,[a-z]{2}){0,3}", c["KEYBOARD"]), "Проверьте KEYBOARD")
     require(re.fullmatch("[A-Za-z0-9/_+-]+", c["TIMEZONE"]), "Проверьте TIMEZONE")
