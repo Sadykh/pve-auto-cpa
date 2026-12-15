@@ -28,6 +28,18 @@ def profile(proto):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_desktop_options_and_legacy_config(self):
+        c = example()
+        del c["DESKTOP_PASSWORD"], c["DESKTOP_CLIPBOARD"]
+        self.assertEqual(validate(c), example())
+        value = "test passphrase #$=! with spaces"
+        c.update(literal_env("DESKTOP_PASSWORD=" + value))
+        self.assertEqual(validate(c)["DESKTOP_PASSWORD"], value)
+        for key, val in [("DESKTOP_CLIPBOARD", "maybe"), ("DESKTOP_PASSWORD", " trailing "),
+                         ("DESKTOP_PASSWORD", "a\0b"), ("DESKTOP_PASSWORD", "x" * 257)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate({**c, key: val})
+
     def test_invalid_input(self):
         c = example()
         for key, value in [("LOCALE", "$(touch /tmp/bad)"), ("EDGE_ID", c["DESKTOP_ID"]),
@@ -143,6 +155,91 @@ class WebPortTests(unittest.TestCase):
                 pve.free_web()
 
 
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch("pve.STATE", self.state))
+        stack.enter_context(patch("pve.new_check"))
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        self.c = dict(example(), DESKTOP_ID="321", DESKTOP_USER="tester")
+        self.d = pve.Deployment(self.c, "deploy")
+        self.d.stage("desktop", "ready")
+
+    def test_initial_password_and_clipboard(self):
+        secret = "test input #$= with spaces"
+        for enabled in (True, False):
+            c = dict(self.c, DESKTOP_PASSWORD=secret if enabled else "",
+                     DESKTOP_CLIPBOARD="true" if enabled else "false")
+            d = pve.Deployment(c, "deploy")
+            with patch.object(d, "iso", return_value=("seed", self.state / "seed.iso")), \
+                    patch.object(d, "owned"), patch("images.write_seed") as write_seed, \
+                    patch("pve.run", return_value="test-hash") as cmd:
+                d.create("desktop", None, "installer")
+            self.assertNotIn(secret, d.file.read_text())
+            self.assertNotIn(secret, str(write_seed.call_args))
+            ai = write_seed.call_args.args[1]["user-data"]["autoinstall"]
+            self.assertEqual(ai["identity"]["password"], "test-hash")
+            self.assertEqual("spice-vdagent" in ai["packages"], enabled)
+            hash_call, create = cmd.call_args_list
+            self.assertEqual(hash_call.args, ("openssl", "passwd", "-6", "-stdin"))
+            self.assertNotIn(secret, str(create))
+            self.assertEqual(create.args[create.args.index("--vga") + 1],
+                             "std,clipboard=vnc" if enabled else "std")
+            initial = self.state / "desktop.password"
+            if enabled:
+                self.assertFalse(initial.exists())
+                self.assertEqual(hash_call.kwargs["data"], (secret + "\n").encode())
+            else:
+                self.assertEqual(initial.read_bytes(), hash_call.kwargs["data"])
+                self.assertEqual(initial.stat().st_mode & 0o777, 0o600)
+
+    def test_interactive_password_success_and_failure(self):
+        initial = self.state / "desktop.password"
+        initial.write_text("initial")
+        with patch("pve.sys.stdin.isatty", return_value=True), \
+                patch.object(self.d, "active_desktop") as check, patch("pve.subprocess.run") as cmd:
+            cmd.side_effect = subprocess.CalledProcessError(1, "qm")
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.d.change_password()
+            self.assertTrue(initial.exists())
+            cmd.side_effect = None
+            pve.operations(self.d, "password", None)
+            check.assert_called()
+            cmd.assert_called_with(["qm", "guest", "passwd", "321", "tester"], check=True)
+            self.assertEqual(initial.read_text(), "initial")
+
+    def test_desktop_commands_require_owned_running_vm(self):
+        with patch("pve.sys.stdin.isatty", return_value=True), \
+                patch("pve.subprocess.run") as cmd, patch.object(self.d, "owned") as owned, \
+                patch.object(self.d, "running", return_value=False):
+            for action in ("password", "clipboard"):
+                with self.assertRaisesRegex(ValueError, "Запустите Ubuntu"):
+                    pve.operations(self.d, action, None)
+                owned.assert_called_with("desktop")
+            cmd.assert_not_called()
+
+    def test_clipboard_preserves_display_and_pending_config(self):
+        with patch.object(self.d, "active_desktop", return_value="vga: std,memory=64"), \
+                patch.object(self.d, "guest") as guest, patch("pve.run") as cmd:
+            cmd.return_value = "vga: std,memory=64"
+            pve.operations(self.d, "clipboard", None)
+            self.assertIn("spice-vdagent", guest.call_args.args[-1])
+            cmd.assert_called_with("qm", "set", "321", "--vga", "std,memory=64,clipboard=vnc")
+            cmd.reset_mock()
+            cmd.return_value = "vga: std,clipboard=vnc,memory=64"
+            self.d.clipboard()
+            cmd.assert_called_once_with("qm", "config", "321")
+            guest.reset_mock()
+            self.c["DESKTOP_CLIPBOARD"] = "false"
+            self.d.clipboard()
+            guest.assert_not_called()
+            cmd.assert_called_with("qm", "set", "321", "--vga", "std,memory=64")
+
+
 class DeploymentTests(unittest.TestCase):
     def test_qga_exit_and_stdin(self):
         d = object.__new__(pve.Deployment)
@@ -192,6 +289,9 @@ class DeploymentTests(unittest.TestCase):
             self.assertEqual([a[2] for a in calls if a[:2] == ("qm", "create")], ["100","101","102"])
             self.assertNotIn("net1:", cfgs["101"])
             self.assertNotIn(c["UPLINK"], cfgs["101"])
+            for vmid in ("100", "102"):
+                self.assertIn("vga: std\n", cfgs[vmid])
+                self.assertNotIn("clipboard=", cfgs[vmid])
             self.assertEqual(sum("/usr/local/sbin/desktop-outbound" in a for a in calls), 1)
             self.assertNotIn("TEST_PASSWORD", Path(tmp,"state.json").read_text())
             cfgs["100"] = cfgs["100"].replace("uuid=", "uuid=foreign-")

@@ -27,7 +27,8 @@ def literal_env(data):
             continue
         key, eq, value = line.partition("=")
         require(eq and re.fullmatch("[A-Z_]+", key) and key not in result
-                and not re.search(r"\s", value), f"Ошибка в config.env, строка {n}")
+                and (key == "DESKTOP_PASSWORD" or not re.search(r"\s", value)),
+                f"Ошибка в config.env, строка {n}")
         result[key] = value
     return result
 
@@ -39,6 +40,8 @@ def public(ip):
 
 def validate(c):
     required = literal_env((ROOT / "config.env.example").read_text())
+    # Older deployments have neither field in config.env or state.json.
+    c = {"DESKTOP_PASSWORD": "", "DESKTOP_CLIPBOARD": "true", **c}
     require(c.keys() == required.keys(), "Проверьте поля config.env: " +
             ", ".join(sorted(set(required) ^ set(c))))
     for key in ["PUBLIC_IP", "DNS", "EXPECTED_EXIT_IP"]:
@@ -67,6 +70,11 @@ def validate(c):
                 f"Проверьте {key}")
     require(re.fullmatch("[a-z][a-z0-9_-]{0,30}", c["DESKTOP_USER"])
             and c["DESKTOP_USER"] not in ("root", "cpamp", "proxyworker"), "Проверьте DESKTOP_USER")
+    password = c["DESKTOP_PASSWORD"]
+    require(not password or (password.isprintable() and password == password.strip()
+                             and len(password.encode()) <= 256),
+            "DESKTOP_PASSWORD должен занимать до 256 байт без управляющих символов и пробелов по краям")
+    require(c["DESKTOP_CLIPBOARD"] in ("true", "false"), "DESKTOP_CLIPBOARD=true или false")
     require(re.fullmatch(r"[a-z]{2}_[A-Z]{2}\.UTF-8", c["LOCALE"]), "Проверьте LOCALE")
     require(re.fullmatch(r"us(?:,[a-z]{2}){0,3}", c["KEYBOARD"]), "Проверьте KEYBOARD")
     require(re.fullmatch("[A-Za-z0-9/_+-]+", c["TIMEZONE"]), "Проверьте TIMEZONE")
@@ -140,6 +148,8 @@ def seed(c, role, password_hash, iid):
             "user-data": {"ssh_pwauth": False, "runcmd": [
                 ["systemctl", "start", "qemu-guest-agent.service"]]},
         }
+        if c["DESKTOP_CLIPBOARD"] == "true":
+            ai["packages"].append("spice-vdagent")
         return {"meta-data": meta, "user-data": {"autoinstall": ai}}
     wan, lan = ("2", "1") if role == "gateway" else ("3", "2")
     interfaces = []

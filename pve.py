@@ -23,7 +23,9 @@ HOST = Path("/etc/desktop-automation")
 NET = Path("/etc/network/interfaces.d/desktop-automation")
 UNIT = Path("/etc/systemd/system/desktop-auto@.service")
 SYSCTL = Path("/etc/sysctl.d/90-desktop-automation.conf")
-MUTABLE = {"WEBRTC_UDP", "PANEL_ALLOW", "EXPECTED_EXIT_IP", "API_DOMAIN", "PANEL_DOMAIN"}
+# Only fixed topology belongs in state.json. Never persist the installation password.
+NON_TOPOLOGY = {"WEBRTC_UDP", "PANEL_ALLOW", "EXPECTED_EXIT_IP", "API_DOMAIN", "PANEL_DOMAIN",
+                "DESKTOP_PASSWORD", "DESKTOP_CLIPBOARD"}
 
 
 def run(*args, data=None, timeout=300):
@@ -121,11 +123,17 @@ def free_web():
             raise ValueError("Обнаружен существующий DNAT/redirect 80 или 443. Проверьте nftables")
 
 
+def display_options(config):
+    line = next((l for l in config.splitlines() if l.startswith("vga: ")), None)
+    require(line, "Отсутствует параметр vga в конфигурации Ubuntu")
+    return line.removeprefix("vga: ").split(",")
+
+
 class Deployment:
     def __init__(self, c, action):
         self.c = c
         self.file = STATE / "state.json"
-        fixed = {k: v for k, v in c.items() if k not in MUTABLE}
+        fixed = {k: v for k, v in c.items() if k not in NON_TOPOLOGY}
         if self.file.exists():
             self.s = json.loads(self.file.read_text())
             require(fixed == self.s["config"], "Изменилась топология. Верните исходный config.env")
@@ -204,9 +212,11 @@ class Deployment:
         print(f"Создание VM {vmid} ({role})", flush=True)
         desktop = role == "desktop"
         iso, path = self.iso(self.name(role))
-        password = secrets.token_hex(16)
+        custom = c["DESKTOP_PASSWORD"] if desktop else ""
+        password = custom or secrets.token_hex(16)
         hashed = run("openssl", "passwd", "-6", "-stdin", data=(password + "\n").encode())
-        save(STATE / (role + ".password"), password + "\n")
+        if not custom:
+            save(STATE / (role + ".password"), password + "\n")
         self.s[role + "_uuid"] = str(uuid.uuid4())
         self.stage(role, "creating")
         images.write_seed(path, seed(c, role, hashed, self.name(role)))
@@ -214,7 +224,8 @@ class Deployment:
                 "--smbios1", "uuid=" + self.s[role + "_uuid"], "--bios", "seabios",
                 "--agent", "enabled=1", "--scsihw", "virtio-scsi-single", "--cpu", "host",
                 "--balloon", "0", "--onboot", "0", "--ide0", iso + ",media=cdrom",
-                "--serial0", "socket", "--vga", "std",
+                "--serial0", "socket", "--vga",
+                "std,clipboard=vnc" if desktop and c["DESKTOP_CLIPBOARD"] == "true" else "std",
                 "--startup", f"order={ROLES.index(role)+1},up={45 if role == 'gateway' else 15}"]
         for i, mac in enumerate(MAC[role]):
             bridge = c["LAN" if i or desktop else "UPLINK"]
@@ -235,6 +246,53 @@ class Deployment:
 
     def running(self, role):
         return run("qm", "status", self.vmid(role)) == "status: running"
+
+    def active_desktop(self):
+        require(self.s["stages"].get("desktop") in ("installed", "ready"),
+                "Сначала завершите установку Ubuntu")
+        current = self.owned("desktop")
+        require(self.running("desktop"), f"Запустите Ubuntu (VM {self.vmid('desktop')})")
+        run("qm", "guest", "cmd", self.vmid("desktop"), "ping")
+        return current
+
+    def change_password(self):
+        require(sys.stdin.isatty(), "Запустите password в интерактивном терминале Proxmox")
+        self.active_desktop()
+        vmid, user = self.vmid("desktop"), self.c["DESKTOP_USER"]
+        print("Для ранее созданной связки ключей GNOME может понадобиться старый пароль.")
+        print(f"Смена пароля Ubuntu для {user} (VM {vmid}). Введите новый пароль дважды.", flush=True)
+        # qm reads and confirms the password on the terminal. Never pass it in argv.
+        subprocess.run(["qm", "guest", "passwd", vmid, user], check=True)
+        print("Пароль Ubuntu изменён. Новый пароль на узле не сохраняется.")
+        if (STATE / "desktop.password").exists():
+            print("В desktop.password остался первоначальный пароль. Удалите файл, когда он больше не нужен.")
+
+    def clipboard(self):
+        current = display_options(self.active_desktop())
+        vmid = self.vmid("desktop")
+        enabled = self.c["DESKTOP_CLIPBOARD"] == "true"
+        # qm config without --current includes pending edits. Preserve display memory
+        # and other options, and never apply unrelated pending changes by rebooting.
+        planned = display_options(run("qm", "config", vmid))
+        desired = [v for v in planned if not v.startswith("clipboard=")]
+        if enabled:
+            self.guest("desktop", "/bin/sh", "-ec", """
+if ! dpkg-query -W -f='${Status}' spice-vdagent 2>/dev/null | grep -qx 'install ok installed'; then
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -o Acquire::Retries=3 update
+    apt-get -o Acquire::Retries=3 install -y spice-vdagent
+fi
+""", timeout=900)
+            desired.append("clipboard=vnc")
+        if sorted(desired) != sorted(planned):
+            run("qm", "set", vmid, "--vga", ",".join(desired))
+        if ("clipboard=vnc" in current) != enabled:
+            print(f"VM {vmid}. Сохраните работу, полностью выключите Ubuntu и запустите ВМ "
+                  "через Proxmox. Автоматического выключения не будет.")
+        elif enabled:
+            print("Буфер noVNC включён. При необходимости выйдите из сеанса Ubuntu и войдите снова.")
+        else:
+            print("Буфер noVNC отключён.")
 
     def guest(self, role, *cmd, data=None, timeout=60):
         args = ["qm", "guest", "exec", self.vmid(role), "--timeout", str(timeout)]
@@ -372,6 +430,10 @@ dig +short +tries=2 +time=5 @10.77.0.1 -p 1053 example.org A | grep -Eq '^[0-9]+
 def operations(d, action, out):
     if action == "deploy":
         d.deploy(out)
+    elif action == "password":
+        d.change_password()
+    elif action == "clipboard":
+        d.clipboard()
     elif action == "status":
         for role in ROLES:
             stage = d.s["stages"].get(role)
@@ -429,7 +491,7 @@ def main():
     parser = argparse.ArgumentParser(prog="./deploy.sh", description="Proxmox Desktop automation")
     parser.add_argument("action", nargs="?", default="deploy",
                         choices=["plan", "check", "deploy", "status", "proxy", "rollback",
-                                 "routes", "verify", "isolation"])
+                                 "routes", "verify", "isolation", "password", "clipboard"])
     action = parser.parse_args().action
     try:
         c = validate(literal_env(private_file(ROOT / "config.env")))
@@ -442,7 +504,8 @@ def main():
             if action == "plan":
                 return
         require(os.geteuid() == 0, "Запускайте на Proxmox от root")
-        preflight(c)
+        if action not in ("password", "clipboard"):
+            preflight(c)
         if action == "check" and not (STATE / "state.json").exists():
             new_check(c)
             print("Предварительные проверки пройдены")
