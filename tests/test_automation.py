@@ -114,6 +114,35 @@ class ConfigTests(unittest.TestCase):
                 shutil.rmtree(extracted)
 
 
+class WebPortTests(unittest.TestCase):
+    def test_uplink_conntrack_status_is_not_a_dnat_rule(self):
+        uplink = render(ROOT / "host/network.nft", example())
+        self.assertIn("ct status dnat accept", uplink)
+
+        def run(*args):
+            if args[0] == "ss":
+                return ""
+            if "-n" in args:
+                return uplink.replace("ct status dnat", "ct status 0x20")
+            return uplink
+
+        with patch("pve.run", side_effect=run):
+            pve.free_web()
+
+    def test_existing_web_nat_blocks_deployment(self):
+        for rule in (render(ROOT / "host/web.nft", example()),
+                     "tcp dport 80 redirect to :8080",
+                     "tcp dport 443 dnat ip to 10.76.0.5"):
+            with self.subTest(rule=rule), patch("pve.run", side_effect=["", rule]):
+                with self.assertRaisesRegex(ValueError, "DNAT/redirect"):
+                    pve.free_web()
+
+    def test_web_listener_blocks_deployment(self):
+        with patch("pve.run", return_value="LISTEN 0 511 0.0.0.0:443 0.0.0.0:*"):
+            with self.assertRaisesRegex(ValueError, "занят TCP"):
+                pve.free_web()
+
+
 class DeploymentTests(unittest.TestCase):
     def test_qga_exit_and_stdin(self):
         d = object.__new__(pve.Deployment)

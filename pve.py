@@ -114,7 +114,9 @@ def new_check(c):
 def free_web():
     require(not run("ss", "-H", "-ltn", "( sport = :80 or sport = :443 )"),
             "На узле уже занят TCP 80 или 443")
-    for rule in run("nft", "list", "ruleset").splitlines():
+    # Numeric output renders the auto_uplink conntrack match as "ct status 0x20"
+    # while preserving actual dnat and redirect statements.
+    for rule in run("nft", "-n", "list", "ruleset").splitlines():
         if re.search(r"\b(dnat|redirect)\b", rule) and re.search(r"\b(80|443|http|https)\b", rule):
             raise ValueError("Обнаружен существующий DNAT/redirect 80 или 443. Проверьте nftables")
 
